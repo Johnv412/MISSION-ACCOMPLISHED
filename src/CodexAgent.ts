@@ -1,0 +1,323 @@
+import { FileUtils } from './utils/fileUtils.js';
+import { ApiAgentTemplate } from './templates/ApiAgent.js';
+import { AutomationAgentTemplate } from './templates/AutomationAgent.js';
+import { ProcessingAgentTemplate } from './templates/ProcessingAgent.js';
+
+/**
+ * CodexAgent - The Agent Builder
+ * Takes natural language descriptions and generates complete TypeScript agent classes
+ */
+export class CodexAgent {
+  private outputDirectory: string;
+  private templates: AgentTemplate[];
+
+  constructor(config: CodexAgentConfig = {}) {
+    this.outputDirectory = config.outputDirectory || './generated-agents';
+    this.templates = [
+      ApiAgentTemplate,
+      AutomationAgentTemplate,
+      ProcessingAgentTemplate
+    ];
+  }
+
+  /**
+   * Main method: Build an agent from natural language description
+   */
+  async buildAgent(description: string, options: BuildOptions = {}): Promise<BuildResult> {
+    try {
+      console.log(`🤖 CodexAgent: Building agent from description: "${description}"`);
+
+      // Analyze the description to determine agent type
+      const analysis = this.analyzeDescription(description);
+      
+      // Select appropriate template
+      const template = this.selectTemplate(analysis);
+      
+      // Generate class name
+      const className = FileUtils.generateClassName(description);
+      
+      // Generate agent code
+      const agentCode = this.generateAgentCode(template, className, description, analysis);
+      
+      // Generate filename
+      const filename = options.filename || FileUtils.generateFilename(className);
+      const filepath = `${this.outputDirectory}/${filename}`;
+      
+      // Ensure output directory exists
+      FileUtils.ensureDirectory(this.outputDirectory);
+      
+      // Write the agent file
+      FileUtils.writeFile(filepath, agentCode);
+      
+      console.log(`✅ CodexAgent: Generated ${className} -> ${filepath}`);
+      
+      return {
+        success: true,
+        className,
+        filename,
+        filepath,
+        code: agentCode,
+        agentType: analysis.primaryType,
+        analysis
+      };
+
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Unknown build error';
+      console.error(`❌ CodexAgent: Build failed - ${errorMessage}`);
+      
+      return {
+        success: false,
+        error: errorMessage,
+        className: '',
+        filename: '',
+        filepath: '',
+        code: '',
+        agentType: 'unknown',
+        analysis: { primaryType: 'unknown', confidence: 0, keywords: [], suggestedFeatures: [] }
+      };
+    }
+  }
+
+  /**
+   * Analyze the description to understand what type of agent to build
+   */
+  private analyzeDescription(description: string): DescriptionAnalysis {
+    const text = description.toLowerCase();
+    const keywords = this.extractKeywords(text);
+    
+    // Score each template based on pattern matching
+    const templateScores = this.templates.map(template => ({
+      template,
+      score: this.calculateTemplateScore(text, template.pattern)
+    }));
+    
+    // Find the best matching template
+    const bestMatch = templateScores.reduce((best, current) => 
+      current.score > best.score ? current : best
+    );
+    
+    // Determine confidence level
+    const confidence = bestMatch.score;
+    const primaryType = this.getTemplateType(bestMatch.template);
+    
+    // Suggest features based on keywords
+    const suggestedFeatures = this.suggestFeatures(keywords, primaryType);
+    
+    return {
+      primaryType,
+      confidence,
+      keywords,
+      suggestedFeatures,
+      templateScores: templateScores.map(ts => ({
+        type: this.getTemplateType(ts.template),
+        score: ts.score
+      }))
+    };
+  }
+
+  /**
+   * Select the most appropriate template based on analysis
+   */
+  private selectTemplate(analysis: DescriptionAnalysis): AgentTemplate {
+    const templateMap: Record<string, AgentTemplate> = {
+      'api': ApiAgentTemplate,
+      'automation': AutomationAgentTemplate,
+      'processing': ProcessingAgentTemplate
+    };
+    
+    return templateMap[analysis.primaryType] || ProcessingAgentTemplate;
+  }
+
+  /**
+   * Generate the complete agent code using the selected template
+   */
+  private generateAgentCode(
+    template: AgentTemplate,
+    className: string,
+    description: string,
+    analysis: DescriptionAnalysis
+  ): string {
+    const baseCode = template.generate(className, description, {
+      features: analysis.suggestedFeatures,
+      keywords: analysis.keywords
+    });
+    
+    // Add imports and header comment
+    const header = this.generateFileHeader(className, description, analysis);
+    
+    return `${header}\n\n${baseCode}`;
+  }
+
+  /**
+   * Generate file header with metadata
+   */
+  private generateFileHeader(
+    className: string,
+    description: string,
+    analysis: DescriptionAnalysis
+  ): string {
+    return `/**
+ * ${className}
+ * 
+ * Description: ${description}
+ * Generated by: CodexAgent v1.0.0
+ * Created: ${new Date().toISOString()}
+ * Type: ${analysis.primaryType}
+ * Confidence: ${Math.round(analysis.confidence * 100)}%
+ * 
+ * Keywords: ${analysis.keywords.join(', ')}
+ * Suggested Features: ${analysis.suggestedFeatures.join(', ')}
+ */`;
+  }
+
+  /**
+   * Extract relevant keywords from description
+   */
+  private extractKeywords(text: string): string[] {
+    const commonWords = new Set(['a', 'an', 'the', 'that', 'which', 'is', 'are', 'and', 'or', 'but', 'for', 'to', 'of', 'in', 'on', 'at', 'by', 'with']);
+    
+    return text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(word => word.length > 2 && !commonWords.has(word))
+      .slice(0, 10); // Limit to top 10 keywords
+  }
+
+  /**
+   * Calculate how well a template pattern matches the description
+   */
+  private calculateTemplateScore(text: string, pattern: RegExp): number {
+    const matches = text.match(pattern);
+    return matches ? matches.length * 0.3 + (matches[0]?.length || 0) * 0.1 : 0;
+  }
+
+  /**
+   * Get template type identifier
+   */
+  private getTemplateType(template: AgentTemplate): string {
+    if (template === ApiAgentTemplate) return 'api';
+    if (template === AutomationAgentTemplate) return 'automation';
+    if (template === ProcessingAgentTemplate) return 'processing';
+    return 'unknown';
+  }
+
+  /**
+   * Suggest features based on keywords and agent type
+   */
+  private suggestFeatures(keywords: string[], agentType: string): string[] {
+    const features: string[] = [];
+    
+    // Common features based on keywords
+    if (keywords.some(k => ['auth', 'login', 'token', 'key'].includes(k))) {
+      features.push('authentication');
+    }
+    
+    if (keywords.some(k => ['cache', 'store', 'save', 'persist'].includes(k))) {
+      features.push('caching');
+    }
+    
+    if (keywords.some(k => ['retry', 'backup', 'fallback'].includes(k))) {
+      features.push('error-recovery');
+    }
+    
+    if (keywords.some(k => ['log', 'monitor', 'track', 'debug'].includes(k))) {
+      features.push('logging');
+    }
+    
+    // Type-specific features
+    switch (agentType) {
+      case 'api':
+        if (keywords.some(k => ['rate', 'limit', 'throttle'].includes(k))) {
+          features.push('rate-limiting');
+        }
+        if (keywords.some(k => ['webhook', 'callback', 'notify'].includes(k))) {
+          features.push('webhook-support');
+        }
+        break;
+        
+      case 'automation':
+        if (keywords.some(k => ['schedule', 'cron', 'timer'].includes(k))) {
+          features.push('scheduling');
+        }
+        if (keywords.some(k => ['parallel', 'concurrent', 'async'].includes(k))) {
+          features.push('parallel-execution');
+        }
+        break;
+        
+      case 'processing':
+        if (keywords.some(k => ['stream', 'chunk', 'batch'].includes(k))) {
+          features.push('streaming');
+        }
+        if (keywords.some(k => ['validate', 'schema', 'check'].includes(k))) {
+          features.push('validation');
+        }
+        break;
+    }
+    
+    return features;
+  }
+
+  /**
+   * Get available agent types
+   */
+  getAvailableTypes(): string[] {
+    return this.templates.map(template => this.getTemplateType(template));
+  }
+
+  /**
+   * Set output directory for generated agents
+   */
+  setOutputDirectory(directory: string): void {
+    this.outputDirectory = directory;
+    FileUtils.ensureDirectory(directory);
+  }
+
+  /**
+   * Get current configuration
+   */
+  getConfig(): CodexAgentConfig {
+    return {
+      outputDirectory: this.outputDirectory,
+      availableTypes: this.getAvailableTypes()
+    };
+  }
+}
+
+// Type definitions
+export interface CodexAgentConfig {
+  outputDirectory?: string;
+  availableTypes?: string[];
+}
+
+export interface BuildOptions {
+  filename?: string;
+  agentType?: string;
+  features?: string[];
+}
+
+export interface BuildResult {
+  success: boolean;
+  className: string;
+  filename: string;
+  filepath: string;
+  code: string;
+  agentType: string;
+  analysis: DescriptionAnalysis;
+  error?: string;
+}
+
+export interface DescriptionAnalysis {
+  primaryType: string;
+  confidence: number;
+  keywords: string[];
+  suggestedFeatures: string[];
+  templateScores?: Array<{ type: string; score: number }>;
+}
+
+export interface AgentTemplate {
+  pattern: RegExp;
+  generate: (className: string, description: string, config?: any) => string;
+}
+
+export default CodexAgent;
